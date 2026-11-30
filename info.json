@@ -1,0 +1,14 @@
+{
+  "title": "独立异地备份（FTPS）",
+  "name": "btsafebackup",
+  "ps": "网站与数据库独立全量备份到 FTPS 服务器，支持 ZIP/TAR.GZ、SQL/SQL.GZ 与校验。",
+  "versions": "0.1.2",
+  "checks": "/www/server/panel/plugin/btsafebackup",
+  "author": "OpenAI",
+  "home": "",
+  "type": "plugin",
+  "tip": "lib",
+  "date": "2026-11-29",
+  "default": false,
+  "display": 0
+}
