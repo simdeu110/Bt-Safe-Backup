@@ -20,6 +20,7 @@ import tempfile
 import time
 import urllib.request
 import urllib.error
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -52,7 +53,8 @@ DEFAULTS = {
     'schedule': {'website': {'enabled': False, 'frequency': 'daily', 'time': '03:00', 'weekday': 0},
                  'database': {'enabled': False, 'frequency': 'daily', 'time': '04:00', 'weekday': 0}},
     'retention': {'enabled': False, 'keep': 7},
-    'alerts': {'enabled': False, 'recipient': ''}
+    'alerts': {'enabled': False, 'recipient': ''},
+    'monitor_sync': {'enabled': False, 'hub_url': '', 'token': ''}
 }
 
 
@@ -93,6 +95,22 @@ def _history_connect():
         'last_failed_at TEXT, last_notified_at TEXT, last_error TEXT, '
         'last_history_id INTEGER, PRIMARY KEY(category, object_name))'
     )
+    # Independent delivery queue; the original backup_history schema remains untouched.
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS monitor_sync_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            history_id INTEGER NOT NULL UNIQUE,
+            event_id TEXT NOT NULL UNIQUE,
+            payload TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    ''')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_monitor_sync_due ON monitor_sync_queue(status,next_attempt_at)')
     conn.commit()
     try:
         os.chmod(HISTORY_DB, 0o600)
@@ -116,6 +134,53 @@ def history_start(category, object_name, source='manual'):
         return cur.lastrowid
     finally:
         conn.close()
+
+
+def _queue_monitor_event(conn, history_id):
+    """Persist a completed backup event for independent, retryable delivery."""
+    if not load_config().get('monitor_sync', {}).get('enabled'):
+        return
+    row = conn.execute(
+        'SELECT started_at,finished_at,category,object_name,filename,size,source,status,verify_status,error '
+        'FROM backup_history WHERE id=?', (int(history_id),)
+    ).fetchone()
+    if not row or row['object_name'] == '[任务级]' or not row['finished_at']:
+        return
+    try:
+        started = int(datetime.fromisoformat(row['started_at']).timestamp())
+        finished = int(datetime.fromisoformat(row['finished_at']).timestamp())
+    except Exception:
+        logger.warning('Monitor 同步队列跳过无法解析时间的备份记录 ID=%s', history_id)
+        return
+
+    # Redact common credentials and absolute paths before the event leaves this VPS.
+    reason = str(row['error'] or '')
+    reason = re.sub(r'(?i)(password|passwd|token|secret|authorization|bot_token)\s*[:=]\s*[^\s,;]+', r'\1=[已隐藏]', reason)
+    reason = re.sub(r'(?i)(https?://)[^/@\s]+:[^/@\s]+@', r'\1[已隐藏]@', reason)
+    reason = re.sub(r'(?:[A-Za-z]:\\|/)[^\s,;]+', '[路径已隐藏]', reason)
+    reason = reason[:500]
+    filename = str(row['filename'] or '').replace('\\', '/')
+    filename = filename.rsplit('/', 1)[-1]
+    event_id = str(uuid.uuid4())
+    payload = {
+        'event_id': event_id,
+        'category': 'website' if row['category'] == 'website' else 'database',
+        'object_name': str(row['object_name'] or '')[:255],
+        'filename': filename[:255],
+        'started_at': started,
+        'finished_at': finished,
+        'size': max(0, int(row['size'] or 0)),
+        'source': row['source'] if row['source'] in ('manual', 'cron') else 'manual',
+        'status': 'failed' if row['status'] == 'failed' else 'success',
+        'verify_status': 'failed' if row['status'] == 'failed' else ('verified' if row['verify_status'] == 'verified' else 'not_available'),
+        'error': reason,
+    }
+    now = int(time.time())
+    conn.execute(
+        "INSERT OR IGNORE INTO monitor_sync_queue(history_id,event_id,payload,status,created_at,updated_at) "
+        "VALUES(?,?,?,'pending',?,?)",
+        (int(history_id), event_id, json.dumps(payload, ensure_ascii=False), now, now)
+    )
 
 
 def history_finish(history_id, result=None, error=None):
@@ -152,6 +217,11 @@ def history_finish(history_id, result=None, error=None):
             str(error)[:4000] if error else None,
             int(history_id)
         ))
+        try:
+            _queue_monitor_event(conn, history_id)
+        except Exception:
+            # Queue failure must never roll back the already-completed backup history.
+            logger.exception('Monitor Hub 同步队列写入失败；备份历史仍将正常提交')
         conn.commit()
     finally:
         conn.close()
@@ -501,6 +571,19 @@ def save_config(data):
     remote_dir = str(ftps.get('remote_dir') or '')
     if not remote_dir or '..' in PurePosixPath(remote_dir).parts:
         raise ValueError('远程目录不能为空，也不能包含 .. 路径跳转')
+    sync = cfg.get('monitor_sync') or {}
+    if not isinstance(sync, dict):
+        raise ValueError('Monitor Hub 配置格式错误')
+    sync['enabled'] = bool(sync.get('enabled', False))
+    sync['hub_url'] = str(sync.get('hub_url') or '').strip().rstrip('/')
+    sync['token'] = str(sync.get('token') or '').strip()
+    if sync['enabled']:
+        from urllib.parse import urlparse
+        parsed = urlparse(sync['hub_url'])
+        if parsed.scheme != 'https' or not parsed.hostname or parsed.path not in ('', '/') or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError('Monitor Hub 地址必须是有效的 HTTPS 根地址')
+        if not re.fullmatch(r'[a-fA-F0-9]{64}', sync['token']):
+            raise ValueError('Monitor Backup Token 必须是 64 位十六进制字符串')
     alerts = cfg.get('alerts') or {}
     if not isinstance(alerts, dict):
         raise ValueError('告警配置格式错误')
@@ -785,7 +868,7 @@ def upload_artifact(path, category, object_name, cfg):
         remote_name = Path(path).name
         result = client.upload_and_verify(str(path), remote_name, bool(ftps_cfg.get('strict_download_verify', True)))
         manifest = {
-            'plugin': 'btsafebackup', 'version': '0.1.2', 'category': category,
+            'plugin': 'btsafebackup', 'version': '0.1.3', 'category': category,
             'object': object_name, 'filename': remote_name,
             'size': Path(path).stat().st_size, 'created_at': datetime.now().isoformat(timespec='seconds'),
             **result
@@ -817,6 +900,30 @@ def run_database(db, cfg):
         except OSError: pass
 
 
+def apply_monitor_sync_schedule(cfg):
+    """Own a separate cron.d file; never change the backup schedules."""
+    cron_file = Path('/etc/cron.d/btsafebackup-monitor-sync')
+    sync = cfg.get('monitor_sync') or {}
+    if not sync.get('enabled'):
+        try:
+            cron_file.unlink()
+        except FileNotFoundError:
+            pass
+        return True
+    py = '/www/server/panel/pyenv/bin/python3'
+    if not Path(py).exists():
+        py = shutil.which('python3') or '/usr/bin/python3'
+    worker = str(PLUGIN_DIR / 'worker.py')
+    line = '*/5 * * * * root %s %s monitor-sync >> %s 2>&1' % (py, worker, LOG_DIR / 'monitor_sync.log')
+    cron_file.parent.mkdir(parents=True, exist_ok=True)
+    temp = cron_file.with_name('.btsafebackup-monitor-sync.tmp')
+    temp.write_text('SHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n' + line + '\n', encoding='utf-8')
+    os.chmod(temp, 0o644)
+    os.replace(temp, cron_file)
+    os.chmod(cron_file, 0o644)
+    return True
+
+
 def apply_schedules(cfg):
     """Write only this plugin's dedicated cron.d file; never edit the user's crontab."""
     cron_file = Path('/etc/cron.d/btsafebackup')
@@ -825,6 +932,7 @@ def apply_schedules(cfg):
         py = shutil.which('python3') or '/usr/bin/python3'
     worker = str(PLUGIN_DIR / 'worker.py')
     lines = ['SHELL=/bin/bash', 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin']
+    apply_monitor_sync_schedule(cfg)
     for category in ('website', 'database'):
         sc = cfg.get('schedule', {}).get(category, {})
         if not sc.get('enabled'):

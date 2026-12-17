@@ -13,7 +13,7 @@ case "${1:-install}" in
     ;;
   uninstall)
     # Only remove this plugin's dedicated cron file and plugin-owned directory.
-    rm -f /etc/cron.d/btsafebackup
+    rm -f /etc/cron.d/btsafebackup /etc/cron.d/btsafebackup-monitor-sync
     rm -rf "$PANEL_PLUGIN_DIR"
     echo "已清理 btsafebackup 自有文件及专属计划任务；不会删除远端备份或其他插件数据。"
     ;;

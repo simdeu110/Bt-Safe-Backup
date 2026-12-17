@@ -69,7 +69,7 @@ class btsafebackup_main:
         }
 
     def index(self, args=None):
-        return {'version': '0.1.2', 'config': self._public_config(), 'sites': self.get_sites(),
+        return {'version': '0.1.3', 'config': self._public_config(), 'sites': self.get_sites(),
                 'databases': self.get_databases(), 'logs': self.get_logs({'limit': 50}),
                 'server_time': self.get_server_time(), 'history': self.get_history({'page': 1, 'page_size': 20, 'category': 'all'})}
 
@@ -80,6 +80,10 @@ class btsafebackup_main:
             cfg['ftps']['password_saved'] = True
         else:
             cfg['ftps']['password_saved'] = False
+        sync = cfg.get('monitor_sync', {})
+        sync['token_saved'] = bool(sync.get('token'))
+        if sync.get('token'):
+            sync['token'] = '******'
         for db in cfg['database'].get('items', []):
             if db.get('client', {}).get('password'):
                 db['client']['password'] = '******'
@@ -109,6 +113,9 @@ class btsafebackup_main:
             # Keep existing secrets when UI submits masked placeholders.
             if data.get('ftps', {}).get('password') == '******':
                 data['ftps']['password'] = old['ftps'].get('password', '')
+            sync = data.setdefault('monitor_sync', {})
+            if sync.get('token') in ('', '******'):
+                sync['token'] = old.get('monitor_sync', {}).get('token', '')
             # Resolve database IDs on the server; never send DB passwords to browser JavaScript.
             selected = data.get('database', {}).get('items', [])
             if not isinstance(selected, list):

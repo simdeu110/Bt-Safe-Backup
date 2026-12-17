@@ -31,7 +31,7 @@
     </div>
 
     <div class="bs-card">
-      <div class="bs-title">独立异地备份 · v0.1.2</div>
+      <div class="bs-title">独立异地备份 · v0.1.3</div>
       <div class="bs-tip">仅使用本插件自己的 FTPS 配置、备份目录和日志。不会读取或修改 FTP Storage 的配置、记录或远端文件。第一版只支持显式 FTPS（AUTH TLS），并通过 SHA-256 证书指纹绑定验证服务器身份。</div>
     </div>
     <div class="bs-card">
@@ -71,9 +71,21 @@
       <div class="bs-actions"><button class="bs-btn" onclick="bsSave(null,'#scheduleStatus',this)">保存独立计划</button></div><div id="scheduleStatus" class="bs-status">等待操作</div>
       <div class="bs-tip">两个任务使用独立的 cron.d 配置项，不修改用户现有 crontab。时间按服务器本地时区执行。</div>
     </div>
-    
+
+    <div class="bs-card" id="monitorHubSync">
+      <div class="bs-title">5. 极简探针备份记录同步</div>
+      <div class="bs-field"><label><input type="checkbox" id="monitor_sync_enabled"> 启用备份记录同步</label></div>
+      <div class="bs-grid" style="margin-top:10px;">
+        <div class="bs-field bs-full"><label for="monitor_hub_url">Monitor Hub 地址</label><input type="url" id="monitor_hub_url" placeholder="https://tanzhen.wau.cc"></div>
+        <div class="bs-field bs-full"><label for="monitor_backup_token">本 VPS 专属 Backup Token</label><input type="password" id="monitor_backup_token" autocomplete="new-password" placeholder="填写 Hub 后台为本节点生成的 Token；留空保留已保存 Token"></div>
+      </div>
+      <div class="bs-tip" id="monitorSyncStatus">同步尚未启用</div>
+      <div class="bs-tip">同步队列独立于备份执行。Hub 暂时不可用时，记录会留在本机并自动重试；不会影响备份、FTPS 上传、SHA-256 校验或 Telegram 通知。仅上报备份记录元数据，不上传备份文件、FTP/数据库密码、Telegram Token 或 SHA-256 原文。</div>
+      <div class="bs-actions"><button class="bs-btn" type="button" onclick="bsSave(null,'#monitorSyncStatus',this)">保存同步设置</button></div>
+    </div>
+
     <div class="bs-card" id="backupAlerts">
-      <div class="bs-title">5. 异常告警</div>
+      <div class="bs-title">6. 异常告警</div>
       <div class="bs-field">
         <label><input type="checkbox" id="alerts_enabled"> 启用备份失败 Telegram 通知</label>
       </div>
@@ -205,7 +217,11 @@ function bsUpdateServerTime(info){
 }
 
 function bsLoad(){bsReq('index',{},function(r){bsData=r||{};var c=r.config||{},f=c.ftps||{},w=c.website||{},d=c.database||{};bsUpdateServerTime(r.server_time);
- var al=c.alerts||{},tg=c.telegram||{};
+ var al=c.alerts||{},tg=c.telegram||{},ms=c.monitor_sync||{};
+ $('#monitor_sync_enabled').prop('checked',!!ms.enabled);
+ $('#monitor_hub_url').val(ms.hub_url||'');
+ $('#monitor_backup_token').val('');
+ $('#monitorSyncStatus').text(ms.enabled?'Monitor Hub 同步已启用；Token 已保存（不会回显）':(ms.token_saved?'同步未启用；Token 已保存':'同步尚未配置'));
  $('#alerts_enabled').prop('checked',!!al.enabled);
  $('#telegram_bot_token').val('');
  $('#telegram_chat_id').val(tg.chat_id||'');
@@ -217,7 +233,7 @@ function bsLoad(){bsReq('index',{},function(r){bsData=r||{};var c=r.config||{},f
  bsRenderHistory(r.history);
  },null);}
 function bsEsc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
-function bsBuild(){var old=bsData.config||{}, f=old.ftps||{};return {ftps:{host:$('#host').val().trim(),port:parseInt($('#port').val(),10)||21,mode:'explicit',username:$('#username').val().trim(),password:$('#password').val()||'******',remote_dir:$('#remote_dir').val().trim(),passive:true,verify_tls:true,cert_sha256:$('#cert_sha256').val().trim(),timeout:30,strict_download_verify:$('#verify').val()==='1'},website:{enabled:$('#site_enabled').prop('checked'),format:$('#site_format').val(),exclude:(old.website||{}).exclude||[],items:$('.bs-site:checked').map(function(){return {id:$(this).data('id'),name:$(this).data('name'),path:$(this).data('path')};}).get()},database:{enabled:$('#db_enabled').prop('checked'),gzip:$('#db_gzip').prop('checked'),mysqldump:(old.database||{}).mysqldump||'mysqldump',items:$('.bs-db:checked').map(function(){return {id:$(this).data('id')};}).get()},schedule:{website:{enabled:$('#site_schedule_enabled').prop('checked'),frequency:$('#site_frequency').val(),time:$('#site_time').val(),weekday:parseInt($('#site_weekday').val(),10)},database:{enabled:$('#db_schedule_enabled').prop('checked'),frequency:$('#db_frequency').val(),time:$('#db_time').val(),weekday:parseInt($('#db_weekday').val(),10)}},retention:old.retention||{enabled:false,keep:7},alerts:{enabled:$('#alerts_enabled').prop('checked')}};}
+function bsBuild(){var old=bsData.config||{}, f=old.ftps||{};return {ftps:{host:$('#host').val().trim(),port:parseInt($('#port').val(),10)||21,mode:'explicit',username:$('#username').val().trim(),password:$('#password').val()||'******',remote_dir:$('#remote_dir').val().trim(),passive:true,verify_tls:true,cert_sha256:$('#cert_sha256').val().trim(),timeout:30,strict_download_verify:$('#verify').val()==='1'},website:{enabled:$('#site_enabled').prop('checked'),format:$('#site_format').val(),exclude:(old.website||{}).exclude||[],items:$('.bs-site:checked').map(function(){return {id:$(this).data('id'),name:$(this).data('name'),path:$(this).data('path')};}).get()},database:{enabled:$('#db_enabled').prop('checked'),gzip:$('#db_gzip').prop('checked'),mysqldump:(old.database||{}).mysqldump||'mysqldump',items:$('.bs-db:checked').map(function(){return {id:$(this).data('id')};}).get()},schedule:{website:{enabled:$('#site_schedule_enabled').prop('checked'),frequency:$('#site_frequency').val(),time:$('#site_time').val(),weekday:parseInt($('#site_weekday').val(),10)},database:{enabled:$('#db_schedule_enabled').prop('checked'),frequency:$('#db_frequency').val(),time:$('#db_time').val(),weekday:parseInt($('#db_weekday').val(),10)}},retention:old.retention||{enabled:false,keep:7},alerts:{enabled:$('#alerts_enabled').prop('checked')},monitor_sync:{enabled:$('#monitor_sync_enabled').prop('checked'),hub_url:$('#monitor_hub_url').val().trim(),token:$('#monitor_backup_token').val()||((old.monitor_sync||{}).token||'')}};}
 function bsSave(done,statusTarget,button){
     var c=bsBuild();
     statusTarget=statusTarget||'#ftpsStatus';
@@ -231,6 +247,7 @@ function bsSave(done,statusTarget,button){
     bsReq('save_config',{config:JSON.stringify(c)},function(r){
         if(r.status){
             bsData.config=c;
+            if(c.monitor_sync){c.monitor_sync.token='******';$('#monitor_backup_token').val('');$('#monitorSyncStatus').text(c.monitor_sync.enabled?'Monitor Hub 同步已启用；Token 已保存（不会显示原 Token）':'同步未启用；配置已保存');}
             if(done){done();}
             else{
                 $(statusTarget).removeClass('err wait').addClass('ok').text(r.msg||'配置已保存');
